@@ -1,0 +1,528 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write project files
+        run: |
+          set -e
+          mkdir -p imei_app/app imei_app/app/src/main imei_app/app/src/main/assets imei_app/app/src/main/java/com/imeihelper imei_app/app/src/main/res/drawable
+          cat > imei_app/settings.gradle <<'__EOF_SETTINGS__'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "IMEICheck"
+          include ':app'
+          __EOF_SETTINGS__
+          cat > imei_app/build.gradle <<'__EOF_ROOT_BUILD__'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          __EOF_ROOT_BUILD__
+          cat > imei_app/gradle.properties <<'__EOF_PROPS__'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          android.nonTransitiveRClass=true
+          __EOF_PROPS__
+          cat > imei_app/app/build.gradle <<'__EOF_APP_BUILD__'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.imeihelper'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'com.imeihelper'
+                  minSdk 29
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+                  encoding 'UTF-8'
+              }
+          }
+          __EOF_APP_BUILD__
+          cat > imei_app/app/src/main/AndroidManifest.xml <<'__EOF_MANIFEST__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@drawable/ic_launcher"
+                  android:label="IMEI Check"
+                  android:supportsRtl="true"
+                  android:usesCleartextTraffic="false"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+              </application>
+          </manifest>
+          __EOF_MANIFEST__
+          cat > imei_app/app/src/main/res/drawable/ic_launcher.xml <<'__EOF_ICON__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#1565C0"
+                  android:pathData="M54,54m-54,0a54,54 0,1 1,108 0a54,54 0,1 1,-108 0" />
+              <path
+                  android:fillColor="#00000000"
+                  android:pathData="M30,56 L47,73 L79,37"
+                  android:strokeColor="#FFFFFF"
+                  android:strokeLineCap="round"
+                  android:strokeLineJoin="round"
+                  android:strokeWidth="9" />
+          </vector>
+          __EOF_ICON__
+          cat > imei_app/app/src/main/java/com/imeihelper/MainActivity.java <<'__EOF_MAIN_ACTIVITY__'
+          package com.imeihelper;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.ContentValues;
+          import android.content.Context;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.MediaStore;
+          import android.view.ViewGroup;
+          import android.webkit.CookieManager;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.JsResult;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Toast;
+
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+
+          public class MainActivity extends Activity {
+
+              private static final String START_URL = "https://www.realme.com/mea-ar/support/phonecheck";
+
+              private WebView web;
+              private String helperJs = "";
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  helperJs = readAsset("helper.js");
+
+                  web = new WebView(this);
+                  setContentView(web, new ViewGroup.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setUserAgentString(s.getUserAgentString().replace("; wv", ""));
+
+                  CookieManager cookies = CookieManager.getInstance();
+                  cookies.setAcceptCookie(true);
+                  cookies.setAcceptThirdPartyCookies(web, true);
+
+                  web.addJavascriptInterface(new Bridge(), "AndroidApp");
+
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          String scheme = request.getUrl().getScheme();
+                          return !("http".equals(scheme) || "https".equals(scheme));
+                      }
+
+                      @Override
+                      public void onPageFinished(WebView view, String url) {
+                          view.evaluateJavascript(helperJs, null);
+                      }
+                  });
+
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onJsAlert(WebView view, String url, String message, final JsResult result) {
+                          new AlertDialog.Builder(MainActivity.this)
+                                  .setMessage(message)
+                                  .setPositiveButton(android.R.string.ok, (d, w) -> result.confirm())
+                                  .setOnCancelListener(d -> result.cancel())
+                                  .show();
+                          return true;
+                      }
+
+                      @Override
+                      public boolean onJsConfirm(WebView view, String url, String message, final JsResult result) {
+                          new AlertDialog.Builder(MainActivity.this)
+                                  .setMessage(message)
+                                  .setPositiveButton(android.R.string.ok, (d, w) -> result.confirm())
+                                  .setNegativeButton(android.R.string.cancel, (d, w) -> result.cancel())
+                                  .setOnCancelListener(d -> result.cancel())
+                                  .show();
+                          return true;
+                      }
+                  });
+
+                  web.loadUrl(START_URL);
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web != null && web.canGoBack()) {
+                      web.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (web != null) {
+                      web.destroy();
+                      web = null;
+                  }
+                  super.onDestroy();
+              }
+
+              private String readAsset(String name) {
+                  try (InputStream in = getAssets().open(name)) {
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      byte[] buf = new byte[8192];
+                      int n;
+                      while ((n = in.read(buf)) != -1) {
+                          out.write(buf, 0, n);
+                      }
+                      return new String(out.toByteArray(), StandardCharsets.UTF_8);
+                  } catch (Exception e) {
+                      return "";
+                  }
+              }
+
+              private void toast(final String msg) {
+                  runOnUiThread(() -> Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show());
+              }
+
+              /** الجسر بين الجافاسكريبت وأندرويد: حفظ الملفات في التنزيلات ونسخ النص. */
+              public class Bridge {
+
+                  @JavascriptInterface
+                  public void saveFile(String name, String content, String mime) {
+                      try {
+                          ContentValues values = new ContentValues();
+                          values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                          values.put(MediaStore.Downloads.MIME_TYPE, mime);
+                          values.put(MediaStore.Downloads.RELATIVE_PATH, "Download");
+                          Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                          if (uri == null) {
+                              throw new IllegalStateException("insert failed");
+                          }
+                          try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                              if (out == null) {
+                                  throw new IllegalStateException("open failed");
+                              }
+                              out.write(content.getBytes(StandardCharsets.UTF_8));
+                          }
+                          toast("تم الحفظ في مجلد التنزيلات: " + name);
+                      } catch (Exception e) {
+                          toast("فشل الحفظ: " + e.getMessage());
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public void copyText(final String text) {
+                      runOnUiThread(() -> {
+                          ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                          cm.setPrimaryClip(ClipData.newPlainText("imei", text));
+                          Toast.makeText(MainActivity.this, "تم النسخ", Toast.LENGTH_SHORT).show();
+                      });
+                  }
+              }
+          }
+          __EOF_MAIN_ACTIVITY__
+          cat > imei_app/app/src/main/assets/helper.js <<'__EOF_HELPER_JS__'
+          // IMEI helper: injected by the Android app (WebView)
+
+          (function () {
+            'use strict';
+            if (!/\/support\/phonecheck/.test(location.pathname) || window.__rmLoaded) return;
+            window.__rmLoaded = true;
+            const W = window;
+            const KEY = 'rm_imei_state';
+            const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || { list: [], i: 0, res: [] }; } catch (e) { return { list: [], i: 0, res: [] }; } };
+            const save = () => localStorage.setItem(KEY, JSON.stringify(S));
+            let S = load();
+
+            // التقاط ردود الـ API (JSON) للـ IMEI الحالي
+            let api = [];
+            try {
+              const of = W.fetch;
+              W.fetch = function () {
+                return of.apply(this, arguments).then(r => {
+                  try { r.clone().text().then(t => { if (t && t.trim()[0] === '{' || t.trim()[0] === '[') api.push(t); }); } catch (e) {}
+                  return r;
+                });
+              };
+              const oo = W.XMLHttpRequest.prototype.open;
+              W.XMLHttpRequest.prototype.open = function () {
+                this.addEventListener('load', () => {
+                  try { const t = this.responseText; if (t && (t.trim()[0] === '{' || t.trim()[0] === '[')) api.push(t); } catch (e) {}
+                });
+                return oo.apply(this, arguments);
+              };
+            } catch (e) {}
+
+            const DATE_RE = /\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}|\d{1,2}[-\/.]\d{1,2}[-\/.]\d{4}/g;
+            const BTN_WORDS = ['استعلام', 'تحقق', 'بحث', 'Check', 'Query', 'Search', 'Submit'];
+
+            function findInput() {
+              const sels = ["input[placeholder*='IMEI' i]", "input[placeholder*='SN' i]", "input[type='text']", "input[type='tel']", "input[type='search']", "input:not([type])"];
+              for (const s of sels) {
+                const el = [...document.querySelectorAll(s)].find(e => !e.closest('#rm-panel') && e.offsetParent !== null);
+                if (el) return el;
+              }
+              return null;
+            }
+
+            function setValue(el, v) {
+              const setter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, 'value').set;
+              setter.call(el, v);
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+
+            function clickCheck() {
+              const els = [...document.querySelectorAll('button,[role=button],a,div,span')].filter(e => !e.closest('#rm-panel') && e.offsetParent !== null);
+              for (const w of BTN_WORDS) {
+                const el = els.find(e => e.children.length === 0 && e.textContent.trim().toLowerCase() === w.toLowerCase())
+                  || els.find(e => e.tagName === 'BUTTON' && e.textContent.trim().toLowerCase().includes(w.toLowerCase()));
+                if (el) { el.click(); return true; }
+              }
+              // لا يوجد زر نصي: جرّب Enter ثم أيقونة البحث بجانب الخانة
+              const input = findInput();
+              if (input) {
+                input.focus();
+                ['keydown', 'keypress', 'keyup'].forEach(t =>
+                  input.dispatchEvent(new KeyboardEvent(t, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })));
+                // اضغط على كل العناصر الموجودة في مكان أيقونة البحث (يسار ثم يمين الصندوق)
+                let box = input;
+                for (let k = 0; k < 4 && box.parentElement; k++) {
+                  const r0 = box.parentElement.getBoundingClientRect();
+                  if (r0.width > window.innerWidth * 0.98) break;
+                  box = box.parentElement;
+                }
+                const r = box.getBoundingClientRect();
+                const y = r.top + r.height / 2;
+                const fire = (el, type) => {
+                  const Ev = type.startsWith('pointer') ? W.PointerEvent : W.MouseEvent;
+                  el.dispatchEvent(new Ev(type, { bubbles: true, cancelable: true, view: W, clientX: 0, clientY: 0 }));
+                };
+                setTimeout(() => {
+                  [r.left + 28, r.right - 28].forEach(x => {
+                    document.elementsFromPoint(x, y).forEach(el => {
+                      if (el === document.body || el === document.documentElement || el.closest('#rm-panel')) return;
+                      ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(t => fire(el, t));
+                    });
+                  });
+                }, 300);
+                return true;
+              }
+              return false;
+            }
+
+            function csvCell(s) { return '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"'; }
+            const NOT_ACT = /not\s*activ|inactive|غير\s*مفعل/i;
+            function stateOf(r) {
+              if (r.status === 'skipped') return { s: 'متخطى', d: '' };
+              let a = (r.activation || '').trim();
+              if (!a) {
+                const m = (r.text || '').match(/تاريخ\s*التفعيل\s*(.+?)\s*(?:إذا كانت|التحقق مرة|$)/);
+                a = m ? m[1].trim().slice(0, 40) : '';
+              }
+              if (!a) return { s: 'غير معروف', d: '' };
+              return NOT_ACT.test(a) ? { s: 'غير مفعل', d: '' } : { s: 'مفعل', d: a };
+            }
+            function rows3() {
+              return [['IMEI', 'الحالة', 'تاريخ التفعيل']].concat(S.res.map(r => { const x = stateOf(r); return [r.imei, x.s, x.d]; }));
+            }
+            // CSV بفاصلة منقوطة (يناسب Excel بالإعدادات الفرنسية/العربية)
+            function toCSV() {
+              return '\ufeff' + rows3().map((r, i) => r.map((c, j) => (i > 0 && j === 0) ? '="' + c + '"' : csvCell(c)).join(';')).join('\n');
+            }
+            function toTSV() {
+              return rows3().map(r => r.join('\t')).join('\n');
+            }
+            function toXLS() {
+              const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+              const tr = rows3().map((r, i) => '<tr>' + r.map((c, j) => `<${i ? 'td' : 'th'}${(i && j === 0) ? ' style="mso-number-format:\'\\@\'"' : ''}>${esc(c)}</${i ? 'td' : 'th'}>`).join('') + '</tr>').join('');
+              return '<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"></head><body><table border="1">' + tr + '</table></body></html>';
+            }
+            function download(content, name, type) {
+              if (window.AndroidApp && window.AndroidApp.saveFile) {
+                window.AndroidApp.saveFile(name, content, String(type).split(';')[0]);
+                return;
+              }
+              const blob = new Blob([content], { type });
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(blob);
+              a.download = name;
+              document.body.appendChild(a); a.click(); a.remove();
+            }
+
+            function build() {
+              if (document.getElementById('rm-panel')) return;
+              const p = document.createElement('div');
+              p.id = 'rm-panel';
+              p.style.cssText = 'position:fixed;bottom:0;left:0;right:0;z-index:2147483647;background:#111;color:#fff;font:14px sans-serif;padding:8px;direction:rtl;max-height:60vh;overflow:auto;box-shadow:0 -2px 8px #0008';
+              p.innerHTML = `
+                <div id="rm-status" style="margin-bottom:6px;font-weight:bold"></div>
+                <textarea id="rm-list" placeholder="الصق قائمة IMEI هنا، واحد في كل سطر" style="width:100%;height:70px;box-sizing:border-box;font-size:14px;display:none"></textarea>
+                <div id="rm-btns" style="display:flex;flex-wrap:wrap;gap:6px"></div>`;
+              document.body.appendChild(p);
+              render();
+            }
+
+            function btn(label, fn, color) {
+              const b = document.createElement('button');
+              b.textContent = label;
+              b.style.cssText = `padding:8px 10px;border:0;border-radius:6px;background:${color || '#2d6cdf'};color:#fff;font-size:14px`;
+              b.onclick = fn;
+              return b;
+            }
+
+            function render() {
+              const st = document.getElementById('rm-status');
+              const ta = document.getElementById('rm-list');
+              const bx = document.getElementById('rm-btns');
+              bx.innerHTML = '';
+              const total = S.list.length;
+              if (!total || S.i >= total) {
+                ta.style.display = 'block';
+                st.textContent = total ? `خلصت: ${S.res.length} نتيجة محفوظة` : 'ما فيه قائمة بعد';
+                bx.appendChild(btn('ابدأ بالقائمة', () => {
+                  const l = [...new Set(ta.value.split(/\s+/).map(x => x.replace(/\D/g, '')).filter(Boolean))];
+                  if (!l.length) return alert('القائمة فارغة');
+                  S = { list: l, i: 0, res: S.i >= total ? S.res : [] };
+                  save(); render();
+                }));
+              } else {
+                ta.style.display = 'none';
+                st.textContent = `${S.i + 1}/${total} — ${S.list[S.i]}`;
+                bx.appendChild(btn('1) عبّي + تحقق', () => {
+                  api = [];
+                  const el = findInput();
+                  if (!el) return alert('ما لقيتش خانة الإدخال');
+                  setValue(el, S.list[S.i]);
+                  if (!clickCheck()) alert('الرقم تعبّى، اضغط زر التحقق بيدك');
+                }));
+                bx.appendChild(btn('2) حفظ ← التالي', () => {
+                  const text = document.body.innerText.replace('#rm-panel', '').replace(/\s+/g, ' ');
+                  const panelText = document.getElementById('rm-panel').innerText.replace(/\s+/g, ' ');
+                  const clean = text.split(panelText).join('').trim();
+                  const mModel = clean.match(/طراز\s*الهاتف\s*(.+?)\s*رقم\s*IMEI/);
+                  const mAct = clean.match(/تاريخ\s*التفعيل\s*(.+?)\s*(?:إذا كانت|التحقق مرة|$)/);
+                  S.res.push({
+                    imei: S.list[S.i], status: 'ok',
+                    model: mModel ? mModel[1].trim() : '',
+                    activation: mAct ? mAct[1].trim().slice(0, 40) : '',
+                    dates: [...new Set(clean.match(DATE_RE) || [])].join('; '),
+                    text: clean.slice(0, 1500), api: api.join(' | ').slice(0, 3000)
+                  });
+                  S.i++; save(); render();
+                  // ارجع لفورم الإدخال: اضغط "التحقق مرة أخرى"
+                  const again = [...document.querySelectorAll('button,[role=button],a,div,span')]
+                    .filter(e => !e.closest('#rm-panel') && e.offsetParent !== null && e.children.length === 0)
+                    .find(e => /التحقق مرة أخرى|Check again|Verify again/i.test(e.textContent.trim()));
+                  if (again) again.click();
+                }, '#1a9d4a'));
+                bx.appendChild(btn('تخطي', () => {
+                  S.res.push({ imei: S.list[S.i], status: 'skipped', dates: '', text: '', api: '' });
+                  S.i++; save(); render();
+                }, '#777'));
+              }
+              if (S.res.length) {
+                bx.appendChild(btn('تصدير Excel', () => download(toXLS(), 'results.xls', 'application/vnd.ms-excel;charset=utf-8'), '#c27b00'));
+                bx.appendChild(btn('CSV', () => download(toCSV(), 'results.csv', 'text/csv;charset=utf-8'), '#c27b00'));
+                bx.appendChild(btn('نسخ', () => {
+                  if (window.AndroidApp && window.AndroidApp.copyText) { window.AndroidApp.copyText(toTSV()); return; }
+                  navigator.clipboard.writeText(toTSV()).then(() => alert('تم النسخ'), () => alert('فشل النسخ، استعمل التصدير'));
+                }, '#c27b00'));
+              }
+              bx.appendChild(btn('مسح الكل', () => {
+                if (confirm('تمسح القائمة والنتائج؟')) { S = { list: [], i: 0, res: [] }; save(); render(); }
+              }, '#b00020'));
+            }
+
+            const init = () => { if (document.body) build(); else setTimeout(init, 200); };
+            if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+          })();
+          __EOF_HELPER_JS__
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        working-directory: imei_app
+        run: gradle assembleDebug --no-daemon
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: IMEI Check build ${{ github.run_number }}
+          files: imei_app/app/build/outputs/apk/debug/app-debug.apk
