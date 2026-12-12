@@ -308,7 +308,7 @@ jobs:
               const of = W.fetch;
               W.fetch = function () {
                 return of.apply(this, arguments).then(r => {
-                  try { r.clone().text().then(t => { if (t && t.trim()[0] === '{' || t.trim()[0] === '[') api.push(t); }); } catch (e) {}
+                  try { r.clone().text().then(t => { if (t && (t.trim()[0] === '{' || t.trim()[0] === '[')) api.push(t); }); } catch (e) {}
                   return r;
                 });
               };
@@ -323,6 +323,21 @@ jobs:
 
             const DATE_RE = /\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}|\d{1,2}[-\/.]\d{1,2}[-\/.]\d{4}/g;
             const BTN_WORDS = ['استعلام', 'تحقق', 'بحث', 'Check', 'Query', 'Search', 'Submit'];
+
+            // رد واجهة الفحص (active/check): يفضّل الرد الذي يطابق الـ IMEI الحالي
+            function lastCheck(imei) {
+              const list = [];
+              api.forEach(t => {
+                try {
+                  const j = JSON.parse(t);
+                  if (j && typeof j === 'object' && ((j.data && 'isActivation' in j.data) || (j.code !== undefined && !j.data))) list.push(j);
+                } catch (e) {}
+              });
+              for (let k = list.length - 1; k >= 0; k--) {
+                if (list[k].data && String(list[k].data.imei) === String(imei)) return list[k];
+              }
+              return list.length ? list[list.length - 1] : null;
+            }
 
             function findInput() {
               const sels = ["input[placeholder*='IMEI' i]", "input[placeholder*='SN' i]", "input[type='text']", "input[type='tel']", "input[type='search']", "input:not([type])"];
@@ -383,6 +398,9 @@ jobs:
             const NOT_ACT = /not\s*activ|inactive|غير\s*مفعل/i;
             function stateOf(r) {
               if (r.status === 'skipped') return { s: 'متخطى', d: '' };
+              if (r.isAct === true) return { s: 'مفعل', d: r.actDate || '', e: r.expiry || '' };
+              if (r.isAct === false) return { s: 'غير مفعل', d: '' };
+              if (r.err) return { s: 'خطأ: ' + r.err, d: '' };
               let a = (r.activation || '').trim();
               if (!a) {
                 const m = (r.text || '').match(/تاريخ\s*التفعيل\s*(.+?)\s*(?:إذا كانت|التحقق مرة|$)/);
@@ -392,7 +410,7 @@ jobs:
               return NOT_ACT.test(a) ? { s: 'غير مفعل', d: '' } : { s: 'مفعل', d: a };
             }
             function rows3() {
-              return [['IMEI', 'الحالة', 'تاريخ التفعيل']].concat(S.res.map(r => { const x = stateOf(r); return [r.imei, x.s, x.d]; }));
+              return [['IMEI', 'الحالة', 'تاريخ التفعيل', 'نهاية الضمان']].concat(S.res.map(r => { const x = stateOf(r); return [r.imei, x.s, x.d, x.e || '']; }));
             }
             // CSV بفاصلة منقوطة (يناسب Excel بالإعدادات الفرنسية/العربية)
             function toCSV() {
@@ -470,8 +488,18 @@ jobs:
                   const clean = text.split(panelText).join('').trim();
                   const mModel = clean.match(/طراز\s*الهاتف\s*(.+?)\s*رقم\s*IMEI/);
                   const mAct = clean.match(/تاريخ\s*التفعيل\s*(.+?)\s*(?:إذا كانت|التحقق مرة|$)/);
+                  const j = lastCheck(S.list[S.i]);
+                  let isAct, actDate = '', expiry = '', err = '';
+                  if (j && j.data) {
+                    isAct = j.data.isActivation;
+                    expiry = j.data.expiryDate ? String(j.data.expiryDate) : '';
+                    const k = Object.keys(j.data).find(x => /activ/i.test(x) && /(date|time)/i.test(x));
+                    actDate = k && j.data[k] ? String(j.data[k]) : '';
+                  } else if (j) {
+                    err = j.msg || ('code ' + j.code);
+                  }
                   S.res.push({
-                    imei: S.list[S.i], status: 'ok',
+                    imei: S.list[S.i], status: 'ok', isAct, actDate, expiry, err,
                     model: mModel ? mModel[1].trim() : '',
                     activation: mAct ? mAct[1].trim().slice(0, 40) : '',
                     dates: [...new Set(clean.match(DATE_RE) || [])].join('; '),
@@ -506,6 +534,19 @@ jobs:
             if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
           })();
           __EOF_HELPER_JS__
+
+      - name: Use custom icon if icon.png exists
+        run: |
+          if [ -f icon.png ]; then
+            D=imei_app/app/src/main/res/drawable-nodpi
+            mkdir -p $D
+            rm -f imei_app/app/src/main/res/drawable/ic_launcher.xml
+            if command -v convert >/dev/null 2>&1; then
+              convert icon.png -resize 512x512^ -gravity center -extent 512x512 PNG32:$D/ic_launcher.png
+            else
+              cp icon.png $D/ic_launcher.png
+            fi
+          fi
 
       - uses: actions/setup-java@v4
         with:
