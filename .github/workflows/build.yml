@@ -44,6 +44,7 @@ jobs:
           cat > imei_app/gradle.properties <<'__EOF_PROPS__'
           org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
           android.nonTransitiveRClass=true
+          android.useAndroidX=true
           __EOF_PROPS__
           cat > imei_app/app/build.gradle <<'__EOF_APP_BUILD__'
           plugins {
@@ -73,6 +74,10 @@ jobs:
                   targetCompatibility JavaVersion.VERSION_17
                   encoding 'UTF-8'
               }
+          }
+
+          dependencies {
+              implementation 'androidx.webkit:webkit:1.11.0'
           }
           __EOF_APP_BUILD__
           cat > imei_app/app/src/main/AndroidManifest.xml <<'__EOF_MANIFEST__'
@@ -151,10 +156,15 @@ jobs:
           import android.webkit.WebViewClient;
           import android.widget.Toast;
 
+          import androidx.webkit.WebViewCompat;
+          import androidx.webkit.WebViewFeature;
+
           import java.io.ByteArrayOutputStream;
           import java.io.InputStream;
           import java.io.OutputStream;
           import java.nio.charset.StandardCharsets;
+          import java.util.Arrays;
+          import java.util.HashSet;
 
           public class MainActivity extends Activity {
 
@@ -218,6 +228,16 @@ jobs:
                           return true;
                       }
                   });
+
+                  // التقاط ردود الشبكة من بداية الصفحة (قبل سكربتات الموقع)
+                  try {
+                      if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                          WebViewCompat.addDocumentStartJavaScript(web, readAsset("hook.js"),
+                                  new HashSet<>(Arrays.asList("https://www.realme.com")));
+                      }
+                  } catch (Exception ignored) {
+                      // نكمل بدون الالتقاط المبكر؛ التطبيق يقرأ نتيجة الصفحة من نصها
+                  }
 
                   web.loadUrl(START_URL);
               }
@@ -423,7 +443,6 @@ jobs:
           public class ResultsActivity extends Activity {
 
               private static final String ACTIVE = "مفعل";
-              private static final String NOT_ACTIVE = "غير مفعل";
 
               private final List<JSONObject> items = new ArrayList<>();
               private final SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd  HH:mm:ss", Locale.ENGLISH);
@@ -605,7 +624,7 @@ jobs:
 
                   String s = o.optString("state");
                   h.state.setText("الحالة: " + s);
-                  int color = ACTIVE.equals(s) ? 0xFF1B8E3E : NOT_ACTIVE.equals(s) ? 0xFFC62828 : 0xFF8A6D00;
+                  int color = ACTIVE.equals(s) ? 0xFF1B8E3E : s.startsWith("غير مفعل") ? 0xFFC62828 : 0xFF8A6D00;
                   h.state.setTextColor(color);
 
                   StringBuilder d = new StringBuilder();
@@ -642,12 +661,12 @@ jobs:
                       String s = o.optString("state");
                       if (ACTIVE.equals(s)) {
                           active++;
-                      } else if (NOT_ACTIVE.equals(s)) {
+                      } else if (s.startsWith("غير مفعل")) {
                           notActive++;
                       }
                   }
                   summary.setText("الإجمالي: " + items.size() + "   |   مفعل: " + active
-                          + "   |   غير مفعل: " + notActive);
+                          + "   |   غير مفعلة: " + notActive);
                   empty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
                   adapter.notifyDataSetChanged();
               }
@@ -717,8 +736,9 @@ jobs:
             let S = load();
 
             // التقاط ردود الـ API (JSON) للـ IMEI الحالي
-            let api = [];
+            let api = window.__rmApi || [];
             try {
+              if (window.__rmApi) throw 0;
               const of = W.fetch;
               W.fetch = function () {
                 return of.apply(this, arguments).then(r => {
@@ -744,7 +764,7 @@ jobs:
               api.forEach(t => {
                 try {
                   const j = JSON.parse(t);
-                  if (j && typeof j === 'object' && ((j.data && 'isActivation' in j.data) || (j.code !== undefined && !j.data))) list.push(j);
+                  if (j && typeof j === 'object' && ((j.data && 'isActivation' in j.data) || (typeof j.code === 'number' && j.code !== 200 && j.msg))) list.push(j);
                 } catch (e) {}
               });
               for (let k = list.length - 1; k >= 0; k--) {
@@ -812,16 +832,17 @@ jobs:
             const NOT_ACT = /not\s*activ|inactive|غير\s*مفعل/i;
             function stateOf(r) {
               if (r.status === 'skipped') return { s: 'متخطى', d: '' };
-              if (r.isAct === true) return { s: 'مفعل', d: r.actDate || '', e: r.expiry || '' };
-              if (r.isAct === false) return { s: 'غير مفعل', d: '' };
-              if (r.err) return { s: 'خطأ: ' + r.err, d: '' };
               let a = (r.activation || '').trim();
               if (!a) {
                 const m = (r.text || '').match(/تاريخ\s*التفعيل\s*(.+?)\s*(?:إذا كانت|التحقق مرة|$)/);
                 a = m ? m[1].trim().slice(0, 40) : '';
               }
-              if (!a) return { s: 'غير معروف', d: '' };
-              return NOT_ACT.test(a) ? { s: 'غير مفعل', d: '' } : { s: 'مفعل', d: a };
+              // الأولوية لما يظهر في صفحة التحقق (تاريخ التفعيل المكتوب فيها)
+              if (a && NOT_ACT.test(a)) return { s: 'غير مفعلة', d: '' };
+              if (r.isAct === false) return { s: 'غير مفعلة', d: '' };
+              if (r.isAct === true) return { s: 'مفعل', d: a || r.actDate || '', e: r.expiry || '' };
+              if (a) return { s: 'مفعل', d: a };
+              return r.err ? { s: 'خطأ: ' + r.err, d: '' } : { s: 'غير معروف', d: '' };
             }
             function rows3() {
               return [['IMEI', 'الحالة', 'تاريخ التفعيل', 'نهاية الضمان']].concat(S.res.map(r => { const x = stateOf(r); return [r.imei, x.s, x.d, x.e || '']; }));
@@ -890,7 +911,7 @@ jobs:
                 ta.style.display = 'none';
                 st.textContent = `${S.i + 1}/${total} — ${S.list[S.i]}`;
                 bx.appendChild(btn('1) عبّي + تحقق', () => {
-                  api = [];
+                  api.length = 0;
                   const el = findInput();
                   if (!el) return alert('ما لقيتش خانة الإدخال');
                   setValue(el, S.list[S.i]);
@@ -957,6 +978,39 @@ jobs:
             if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
           })();
           __EOF_HELPER_JS__
+          cat > imei_app/app/src/main/assets/hook.js <<'__EOF_HOOK_JS__'
+          // يُحقن عند بداية تحميل الصفحة (قبل سكربتات الموقع) لالتقاط ردود الشبكة JSON
+          (function () {
+            if (window.__rmApi) return;
+            var api = window.__rmApi = [];
+            function keep(t) {
+              try {
+                if (t && (t.trim()[0] === '{' || t.trim()[0] === '[')) {
+                  api.push(t);
+                  if (api.length > 60) api.shift();
+                }
+              } catch (e) {}
+            }
+            try {
+              var of = window.fetch;
+              if (of) {
+                window.fetch = function () {
+                  return of.apply(this, arguments).then(function (r) {
+                    try { r.clone().text().then(keep); } catch (e) {}
+                    return r;
+                  });
+                };
+              }
+              var oo = XMLHttpRequest.prototype.open;
+              XMLHttpRequest.prototype.open = function () {
+                this.addEventListener('load', function () {
+                  try { keep(this.responseText); } catch (e) {}
+                });
+                return oo.apply(this, arguments);
+              };
+            } catch (e) {}
+          })();
+          __EOF_HOOK_JS__
 
       - name: Use custom icon if icon.png exists
         run: |
