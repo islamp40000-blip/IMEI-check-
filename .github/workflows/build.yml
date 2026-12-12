@@ -100,6 +100,11 @@ jobs:
                       </intent-filter>
                   </activity>
 
+                  <activity
+                      android:name=".ResultsActivity"
+                      android:exported="false"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode" />
+
               </application>
           </manifest>
           __EOF_MANIFEST__
@@ -131,6 +136,7 @@ jobs:
           import android.content.ClipboardManager;
           import android.content.ContentValues;
           import android.content.Context;
+          import android.content.Intent;
           import android.net.Uri;
           import android.os.Bundle;
           import android.provider.MediaStore;
@@ -279,6 +285,20 @@ jobs:
                   }
 
                   @JavascriptInterface
+                  public void addResult(String json) {
+                      try {
+                          ResultStore.add(MainActivity.this, json);
+                      } catch (Exception e) {
+                          toast("فشل حفظ النتيجة: " + e.getMessage());
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public void openResults() {
+                      runOnUiThread(() -> startActivity(new Intent(MainActivity.this, ResultsActivity.class)));
+                  }
+
+                  @JavascriptInterface
                   public void copyText(final String text) {
                       runOnUiThread(() -> {
                           ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -289,6 +309,400 @@ jobs:
               }
           }
           __EOF_MAIN_ACTIVITY__
+          cat > imei_app/app/src/main/java/com/imeihelper/Util.java <<'__EOF_UTIL__'
+          package com.imeihelper;
+
+          import android.content.ContentValues;
+          import android.content.Context;
+          import android.net.Uri;
+          import android.provider.MediaStore;
+
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+
+          final class Util {
+
+              private Util() {
+              }
+
+              /** يحفظ نصاً كملف في مجلد التنزيلات. */
+              static void saveDownload(Context ctx, String name, String content, String mime) throws Exception {
+                  ContentValues values = new ContentValues();
+                  values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                  values.put(MediaStore.Downloads.MIME_TYPE, mime);
+                  values.put(MediaStore.Downloads.RELATIVE_PATH, "Download");
+                  Uri uri = ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                  if (uri == null) {
+                      throw new IllegalStateException("insert failed");
+                  }
+                  try (OutputStream out = ctx.getContentResolver().openOutputStream(uri)) {
+                      if (out == null) {
+                          throw new IllegalStateException("open failed");
+                      }
+                      out.write(content.getBytes(StandardCharsets.UTF_8));
+                  }
+              }
+          }
+          __EOF_UTIL__
+          cat > imei_app/app/src/main/java/com/imeihelper/ResultStore.java <<'__EOF_RESULT_STORE__'
+          package com.imeihelper;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          /** سجل النتائج: مصفوفة JSON محفوظة في SharedPreferences (الأقدم أولاً). */
+          final class ResultStore {
+
+              private static final String PREFS = "imei_results";
+              private static final String KEY = "list";
+              private static final int MAX = 5000;
+
+              private ResultStore() {
+              }
+
+              static synchronized void add(Context c, String json) throws Exception {
+                  SharedPreferences sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  JSONArray arr = new JSONArray(sp.getString(KEY, "[]"));
+                  arr.put(new JSONObject(json));
+                  if (arr.length() > MAX) {
+                      JSONArray trimmed = new JSONArray();
+                      for (int i = arr.length() - MAX; i < arr.length(); i++) {
+                          trimmed.put(arr.get(i));
+                      }
+                      arr = trimmed;
+                  }
+                  sp.edit().putString(KEY, arr.toString()).apply();
+              }
+
+              static synchronized JSONArray all(Context c) {
+                  try {
+                      SharedPreferences sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                      return new JSONArray(sp.getString(KEY, "[]"));
+                  } catch (Exception e) {
+                      return new JSONArray();
+                  }
+              }
+
+              static synchronized void clear(Context c) {
+                  c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY).apply();
+              }
+          }
+          __EOF_RESULT_STORE__
+          cat > imei_app/app/src/main/java/com/imeihelper/ResultsActivity.java <<'__EOF_RESULTS_ACTIVITY__'
+          package com.imeihelper;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.BaseAdapter;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ListView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.text.SimpleDateFormat;
+          import java.util.ArrayList;
+          import java.util.Date;
+          import java.util.List;
+          import java.util.Locale;
+
+          /** الصفحة الثانية: سجل كل عملية فحص مع توقيتها. */
+          public class ResultsActivity extends Activity {
+
+              private static final String ACTIVE = "مفعل";
+              private static final String NOT_ACTIVE = "غير مفعل";
+
+              private final List<JSONObject> items = new ArrayList<>();
+              private final SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd  HH:mm:ss", Locale.ENGLISH);
+              private BaseAdapter adapter;
+              private TextView summary;
+              private TextView empty;
+
+              private static class Holder {
+                  TextView time;
+                  TextView imei;
+                  TextView state;
+                  TextView details;
+              }
+
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+              }
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(0xFFF2F4F8);
+                  root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+
+                  // الشريط العلوي
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setOrientation(LinearLayout.HORIZONTAL);
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+                  bar.setBackgroundColor(0xFF0D2B55);
+                  bar.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+                  TextView title = new TextView(this);
+                  title.setText("سجل النتائج");
+                  title.setTextColor(Color.WHITE);
+                  title.setTextSize(20);
+                  title.setTypeface(Typeface.DEFAULT_BOLD);
+                  bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  Button back = new Button(this);
+                  back.setText("رجوع");
+                  back.setOnClickListener(v -> finish());
+                  bar.addView(back, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  root.addView(bar, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  // الملخص
+                  summary = new TextView(this);
+                  summary.setTextSize(15);
+                  summary.setTextColor(0xFF1A2A44);
+                  summary.setTypeface(Typeface.DEFAULT_BOLD);
+                  summary.setPadding(dp(14), dp(10), dp(14), dp(6));
+                  root.addView(summary, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  empty = new TextView(this);
+                  empty.setText("لا توجد نتائج بعد. افحص رقماً ثم اضغط \"حفظ ← التالي\".");
+                  empty.setTextSize(15);
+                  empty.setTextColor(0xFF6B7A90);
+                  empty.setGravity(Gravity.CENTER);
+                  empty.setPadding(dp(20), dp(40), dp(20), dp(20));
+                  empty.setVisibility(View.GONE);
+                  root.addView(empty, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  // القائمة
+                  ListView listView = new ListView(this);
+                  listView.setDivider(null);
+                  listView.setDividerHeight(0);
+                  listView.setClipToPadding(false);
+                  listView.setPadding(0, dp(4), 0, dp(8));
+                  adapter = new BaseAdapter() {
+                      @Override
+                      public int getCount() {
+                          return items.size();
+                      }
+
+                      @Override
+                      public Object getItem(int position) {
+                          return items.get(position);
+                      }
+
+                      @Override
+                      public long getItemId(int position) {
+                          return position;
+                      }
+
+                      @Override
+                      public View getView(int position, View convertView, ViewGroup parent) {
+                          View row = convertView != null ? convertView : buildRow();
+                          bind((Holder) row.getTag(), items.get(position));
+                          return row;
+                      }
+                  };
+                  listView.setAdapter(adapter);
+                  root.addView(listView, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  // الشريط السفلي
+                  LinearLayout actions = new LinearLayout(this);
+                  actions.setOrientation(LinearLayout.HORIZONTAL);
+                  actions.setBackgroundColor(Color.WHITE);
+                  actions.setPadding(dp(8), dp(8), dp(8), dp(8));
+
+                  Button export = new Button(this);
+                  export.setText("تصدير Excel");
+                  export.setOnClickListener(v -> exportXls());
+                  LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(
+                          0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  lp1.setMargins(dp(4), 0, dp(4), 0);
+                  actions.addView(export, lp1);
+
+                  Button clear = new Button(this);
+                  clear.setText("مسح السجل");
+                  clear.setOnClickListener(v -> confirmClear());
+                  LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
+                          0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  lp2.setMargins(dp(4), 0, dp(4), 0);
+                  actions.addView(clear, lp2);
+
+                  root.addView(actions, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  setContentView(root);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  load();
+              }
+
+              private TextView text(int sp, int color, boolean bold) {
+                  TextView t = new TextView(this);
+                  t.setTextSize(sp);
+                  t.setTextColor(color);
+                  if (bold) {
+                      t.setTypeface(Typeface.DEFAULT_BOLD);
+                  }
+                  t.setPadding(0, dp(2), 0, dp(2));
+                  return t;
+              }
+
+              private View buildRow() {
+                  LinearLayout wrap = new LinearLayout(this);
+                  wrap.setPadding(dp(12), dp(6), dp(12), dp(6));
+                  wrap.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+
+                  LinearLayout card = new LinearLayout(this);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setPadding(dp(14), dp(12), dp(14), dp(12));
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(Color.WHITE);
+                  bg.setCornerRadius(dp(12));
+                  bg.setStroke(dp(1), 0xFFDDE3EE);
+                  card.setBackground(bg);
+                  wrap.addView(card, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  Holder h = new Holder();
+                  h.time = text(12, 0xFF6B7A90, false);
+                  h.imei = text(19, 0xFF0D1B33, true);
+                  h.state = text(16, Color.BLACK, true);
+                  h.details = text(14, 0xFF3A4A63, false);
+                  card.addView(h.time);
+                  card.addView(h.imei);
+                  card.addView(h.state);
+                  card.addView(h.details);
+                  wrap.setTag(h);
+                  return wrap;
+              }
+
+              private void bind(Holder h, JSONObject o) {
+                  h.time.setText(fmt.format(new Date(o.optLong("t"))));
+                  h.imei.setText(o.optString("imei"));
+
+                  String s = o.optString("state");
+                  h.state.setText("الحالة: " + s);
+                  int color = ACTIVE.equals(s) ? 0xFF1B8E3E : NOT_ACTIVE.equals(s) ? 0xFFC62828 : 0xFF8A6D00;
+                  h.state.setTextColor(color);
+
+                  StringBuilder d = new StringBuilder();
+                  String model = o.optString("model");
+                  if (!model.isEmpty()) {
+                      d.append("الطراز: ").append(model);
+                  }
+                  if (ACTIVE.equals(s)) {
+                      String act = o.optString("act");
+                      if (d.length() > 0) {
+                          d.append('\n');
+                      }
+                      d.append("تاريخ التفعيل: ").append(act.isEmpty() ? "غير متوفر" : "‎" + act);
+                      String ex = o.optString("expiry");
+                      if (!ex.isEmpty()) {
+                          d.append('\n').append("نهاية الضمان: ‎").append(ex);
+                      }
+                  }
+                  h.details.setText(d.toString());
+                  h.details.setVisibility(d.length() == 0 ? View.GONE : View.VISIBLE);
+              }
+
+              private void load() {
+                  items.clear();
+                  JSONArray all = ResultStore.all(this);
+                  int active = 0;
+                  int notActive = 0;
+                  for (int i = all.length() - 1; i >= 0; i--) { // الأحدث أولاً
+                      JSONObject o = all.optJSONObject(i);
+                      if (o == null) {
+                          continue;
+                      }
+                      items.add(o);
+                      String s = o.optString("state");
+                      if (ACTIVE.equals(s)) {
+                          active++;
+                      } else if (NOT_ACTIVE.equals(s)) {
+                          notActive++;
+                      }
+                  }
+                  summary.setText("الإجمالي: " + items.size() + "   |   مفعل: " + active
+                          + "   |   غير مفعل: " + notActive);
+                  empty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
+                  adapter.notifyDataSetChanged();
+              }
+
+              private static String esc(String s) {
+                  return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+              }
+
+              private String buildXls() {
+                  StringBuilder sb = new StringBuilder();
+                  sb.append("<html xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><head>")
+                          .append("<meta charset=\"utf-8\"></head><body><table border=\"1\">");
+                  sb.append("<tr><th>التوقيت</th><th>IMEI</th><th>الحالة</th>")
+                          .append("<th>تاريخ التفعيل</th><th>نهاية الضمان</th><th>الطراز</th></tr>");
+                  for (JSONObject o : items) {
+                      sb.append("<tr>");
+                      sb.append("<td>").append(esc(fmt.format(new Date(o.optLong("t"))))).append("</td>");
+                      sb.append("<td style=\"mso-number-format:'\\@'\">").append(esc(o.optString("imei"))).append("</td>");
+                      sb.append("<td>").append(esc(o.optString("state"))).append("</td>");
+                      sb.append("<td>").append(esc(o.optString("act"))).append("</td>");
+                      sb.append("<td>").append(esc(o.optString("expiry"))).append("</td>");
+                      sb.append("<td>").append(esc(o.optString("model"))).append("</td>");
+                      sb.append("</tr>");
+                  }
+                  sb.append("</table></body></html>");
+                  return sb.toString();
+              }
+
+              private void exportXls() {
+                  if (items.isEmpty()) {
+                      Toast.makeText(this, "لا توجد نتائج للتصدير", Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  try {
+                      String name = "history_"
+                              + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ENGLISH).format(new Date()) + ".xls";
+                      Util.saveDownload(this, name, buildXls(), "application/vnd.ms-excel");
+                      Toast.makeText(this, "تم الحفظ في مجلد التنزيلات: " + name, Toast.LENGTH_LONG).show();
+                  } catch (Exception e) {
+                      Toast.makeText(this, "فشل الحفظ: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                  }
+              }
+
+              private void confirmClear() {
+                  new AlertDialog.Builder(this)
+                          .setMessage("تمسح كل السجل؟")
+                          .setPositiveButton(android.R.string.ok, (d, w) -> {
+                              ResultStore.clear(this);
+                              load();
+                          })
+                          .setNegativeButton(android.R.string.cancel, null)
+                          .show();
+              }
+          }
+          __EOF_RESULTS_ACTIVITY__
           cat > imei_app/app/src/main/assets/helper.js <<'__EOF_HELPER_JS__'
           // IMEI helper: injected by the Android app (WebView)
 
@@ -500,12 +914,18 @@ jobs:
                   }
                   S.res.push({
                     imei: S.list[S.i], status: 'ok', isAct, actDate, expiry, err,
-                    model: mModel ? mModel[1].trim() : '',
+                    model: (j && j.data && j.data.model) || (mModel ? mModel[1].trim() : ''),
                     activation: mAct ? mAct[1].trim().slice(0, 40) : '',
                     dates: [...new Set(clean.match(DATE_RE) || [])].join('; '),
                     text: clean.slice(0, 1500), api: api.join(' | ').slice(0, 3000)
                   });
                   S.i++; save(); render();
+                  try {
+                    if (window.AndroidApp && window.AndroidApp.addResult) {
+                      const lr = S.res[S.res.length - 1], lx = stateOf(lr);
+                      window.AndroidApp.addResult(JSON.stringify({ t: Date.now(), imei: lr.imei, state: lx.s, act: lx.d || '', expiry: lx.e || '', model: lr.model || '' }));
+                    }
+                  } catch (e) {}
                   // ارجع لفورم الإدخال: اضغط "التحقق مرة أخرى"
                   const again = [...document.querySelectorAll('button,[role=button],a,div,span')]
                     .filter(e => !e.closest('#rm-panel') && e.offsetParent !== null && e.children.length === 0)
@@ -524,6 +944,9 @@ jobs:
                   if (window.AndroidApp && window.AndroidApp.copyText) { window.AndroidApp.copyText(toTSV()); return; }
                   navigator.clipboard.writeText(toTSV()).then(() => alert('تم النسخ'), () => alert('فشل النسخ، استعمل التصدير'));
                 }, '#c27b00'));
+              }
+              if (window.AndroidApp && window.AndroidApp.openResults) {
+                bx.appendChild(btn('عرض النتائج', () => window.AndroidApp.openResults(), '#6a1b9a'));
               }
               bx.appendChild(btn('مسح الكل', () => {
                 if (confirm('تمسح القائمة والنتائج؟')) { S = { list: [], i: 0, res: [] }; save(); render(); }
