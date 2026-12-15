@@ -335,6 +335,17 @@ jobs:
                   }
 
                   @JavascriptInterface
+                  public void goHome() {
+                      runOnUiThread(() -> finish());
+                  }
+
+                  /** كل الأرقام المحفوظة في تبويب IMEI (مصفوفة JSON). */
+                  @JavascriptInterface
+                  public String getSavedImeis() {
+                      return ImeiStore.all(MainActivity.this).toString();
+                  }
+
+                  @JavascriptInterface
                   public void copyText(final String text) {
                       runOnUiThread(() -> {
                           ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -404,7 +415,6 @@ jobs:
                   JSONArray arr = new JSONArray(sp.getString(KEY, "[]"));
                   JSONObject o = new JSONObject(json);
                   arr.put(o);
-                  ImeiStore.add(c, o.optString("imei"));
                   if (arr.length() > MAX) {
                       JSONArray trimmed = new JSONArray();
                       for (int i = arr.length() - MAX; i < arr.length(); i++) {
@@ -444,7 +454,10 @@ jobs:
           import android.view.Gravity;
           import android.view.View;
           import android.view.ViewGroup;
+          import android.text.InputType;
+          import android.view.inputmethod.InputMethodManager;
           import android.widget.BaseAdapter;
+          import android.widget.EditText;
           import android.widget.Button;
           import android.widget.LinearLayout;
           import android.widget.ListView;
@@ -483,6 +496,8 @@ jobs:
               private TextView empty;
               private Button rightBtn;
               private Button leftBtn;
+              private LinearLayout addBox;
+              private EditText addInput;
 
               private static class Holder {
                   TextView time;
@@ -558,6 +573,35 @@ jobs:
                   root.addView(summary, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+                  // مربع إضافة الأرقام (يظهر في تبويب IMEI فقط)
+                  addBox = new LinearLayout(this);
+                  addBox.setOrientation(LinearLayout.HORIZONTAL);
+                  addBox.setGravity(Gravity.CENTER_VERTICAL);
+                  addBox.setPadding(dp(12), dp(4), dp(12), dp(6));
+                  addBox.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+                  addInput = new EditText(this);
+                  addInput.setHint("الصق رقم أو عدة أرقام (كل رقم في سطر)");
+                  addInput.setTextSize(15);
+                  addInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+                  addInput.setMinLines(1);
+                  addInput.setMaxLines(4);
+                  addInput.setBackground(roundBg(Color.WHITE, 12));
+                  addInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+                  addBox.addView(addInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  Button addBtn = new Button(this);
+                  addBtn.setText("إضافة");
+                  addBtn.setTextColor(Color.WHITE);
+                  addBtn.setAllCaps(false);
+                  addBtn.setBackground(roundBg(0xFF1B8E3E, 12));
+                  addBtn.setOnClickListener(v -> addFromInput());
+                  LinearLayout.LayoutParams ab = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  ab.setMargins(dp(8), 0, 0, 0);
+                  addBox.addView(addBtn, ab);
+                  addBox.setVisibility(View.GONE);
+                  root.addView(addBox, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
                   empty = new TextView(this);
                   empty.setTextSize(15);
                   empty.setTextColor(0xFF6B7A90);
@@ -622,6 +666,12 @@ jobs:
                       }
                   };
                   imeiList.setAdapter(imeiAdapter);
+                  imeiList.setOnItemLongClickListener((parent, view, position, id) -> {
+                      if (position >= 0 && position < imeis.size()) {
+                          confirmDeleteImei(imeis.get(position));
+                      }
+                      return true;
+                  });
                   imeiList.setVisibility(View.GONE);
                   root.addView(imeiList, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -707,7 +757,6 @@ jobs:
               private void load() {
                   history.clear();
                   JSONArray h = ResultStore.all(this);
-                  ImeiStore.migrateOnce(this, h);
                   for (int i = h.length() - 1; i >= 0; i--) { // الأحدث أولاً
                       JSONObject o = h.optJSONObject(i);
                       if (o != null) {
@@ -754,6 +803,7 @@ jobs:
                   boolean imeiTab = tab == TAB_IMEI;
                   resultsList.setVisibility(imeiTab ? View.GONE : View.VISIBLE);
                   imeiList.setVisibility(imeiTab ? View.VISIBLE : View.GONE);
+                  addBox.setVisibility(imeiTab ? View.VISIBLE : View.GONE);
 
                   int count = imeiTab ? imeis.size() : shown.size();
                   if (tab == TAB_ACTIVE) {
@@ -761,12 +811,12 @@ jobs:
                   } else if (tab == TAB_INACTIVE) {
                       empty.setText("لا توجد هواتف غير مفعلة بعد.");
                   } else {
-                      empty.setText("القائمة فارغة. الأرقام التي تفحصها تُحفظ هنا تلقائياً.");
+                      empty.setText("القائمة فارغة. أضف أرقامك من المربع أعلاه.");
                   }
                   empty.setVisibility(count == 0 ? View.VISIBLE : View.GONE);
 
                   if (imeiTab) {
-                      summary.setText("عدد الأرقام المحفوظة: " + imeis.size());
+                      summary.setText("عدد الأرقام المحفوظة: " + imeis.size() + "   (اضغط مطولاً على رقم لحذفه)");
                       setAction(rightBtn, "نسخ الكل", R.drawable.ic_copy, 0xFF0E7490, v -> copyAll());
                       setAction(leftBtn, "مسح القائمة", R.drawable.ic_trash, 0xFFC62828, v -> confirmClearImeis());
                   } else {
@@ -862,6 +912,54 @@ jobs:
                   }
                   h.details.setText(d.toString());
                   h.details.setVisibility(d.length() == 0 ? View.GONE : View.VISIBLE);
+              }
+
+              private void addFromInput() {
+                  String raw = addInput.getText().toString();
+                  List<String> found = new ArrayList<>();
+                  int bad = 0;
+                  for (String tok : raw.split("[^0-9]+")) {
+                      if (tok.isEmpty()) {
+                          continue;
+                      }
+                      if (tok.length() >= 14 && tok.length() <= 16) {
+                          found.add(tok);
+                      } else {
+                          bad++;
+                      }
+                  }
+                  if (found.isEmpty()) {
+                      toast(bad > 0 ? "لا يوجد رقم IMEI صالح (يجب 14 إلى 16 رقماً)" : "اكتب أو الصق رقماً أولاً");
+                      return;
+                  }
+                  int added = ImeiStore.addAll(this, found);
+                  int dup = found.size() - added;
+                  String msg = "تمت إضافة " + added + " رقم";
+                  if (dup > 0) {
+                      msg += " | مكرر: " + dup;
+                  }
+                  if (bad > 0) {
+                      msg += " | غير صالح: " + bad;
+                  }
+                  toast(msg);
+                  addInput.setText("");
+                  InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                  if (imm != null) {
+                      imm.hideSoftInputFromWindow(addInput.getWindowToken(), 0);
+                  }
+                  load();
+              }
+
+              private void confirmDeleteImei(final String imei) {
+                  new AlertDialog.Builder(this)
+                          .setTitle("هل تريد حذف IMEI؟")
+                          .setMessage(imei)
+                          .setPositiveButton("حذف", (d, w) -> {
+                              ImeiStore.remove(this, imei);
+                              load();
+                          })
+                          .setNegativeButton("إلغاء", null)
+                          .show();
               }
 
               private void copyAll() {
@@ -1103,6 +1201,8 @@ jobs:
               csv: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
               copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
               trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
+              home: '<path d="M3 11l9-8 9 8"/><path d="M5 9.5V20h14V9.5"/><path d="M10 20v-6h4v6"/>',
+              saved: '<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="13" y2="12"/><line x1="4" y1="18" x2="10" y2="18"/><polyline points="15 16 18 19 21 16"/><line x1="18" y1="19" x2="18" y2="11"/>',
               up: '<polyline points="18 15 12 9 6 15"/>',
               down: '<polyline points="6 9 12 15 18 9"/>'
             };
@@ -1113,7 +1213,7 @@ jobs:
               #rm-panel[data-c="1"] #rm-status,#rm-panel[data-c="1"] #rm-list,#rm-panel[data-c="1"] #rm-btns{display:none!important}
               #rm-head{display:flex;align-items:center;gap:8px}
               #rm-status{flex:1;font-weight:700;font-size:12px}
-              #rm-toggle{width:30px;height:30px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.15);color:#fff}
+              #rm-toggle,#rm-home{width:30px;height:30px;padding:0;display:flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid rgba(255,255,255,.4);background:rgba(255,255,255,.15);color:#fff}
               #rm-list{width:100%;height:56px;box-sizing:border-box;font-size:13px;margin-top:6px;display:none}
               #rm-btns{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
             `;
@@ -1130,7 +1230,7 @@ jobs:
               const p = document.createElement('div');
               p.id = 'rm-panel';
               p.innerHTML = '<style>' + PANEL_CSS + '</style>' +
-                '<div id="rm-head"><button id="rm-toggle" type="button"></button><div id="rm-status"></div></div>' +
+                '<div id="rm-head"><button id="rm-home" type="button" style="display:none"></button><button id="rm-toggle" type="button"></button><div id="rm-status"></div></div>' +
                 '<textarea id="rm-list" placeholder="الصق قائمة IMEI هنا، واحد في كل سطر"></textarea>' +
                 '<div id="rm-btns"></div>';
               document.body.appendChild(p);
@@ -1145,6 +1245,12 @@ jobs:
                 apply();
               };
               apply();
+              const h = document.getElementById('rm-home');
+              if (window.AndroidApp && window.AndroidApp.goHome) {
+                h.style.display = 'flex';
+                h.innerHTML = svg('home', 18);
+                h.onclick = () => window.AndroidApp.goHome();
+              }
               render();
             }
 
@@ -1153,6 +1259,7 @@ jobs:
               '2) حفظ ← التالي': ['ok', 'حفظ', '#22c55e'],
               'تخطي': ['skip', 'تخطي', '#94a3b8'],
               'ابدأ بالقائمة': ['play', 'ابدأ', '#3b82f6'],
+              'من القائمة': ['saved', 'من القائمة', '#0ea5a4'],
               'تصدير Excel': ['xls', 'Excel', '#f59e0b'],
               'CSV': ['csv', 'CSV', '#f59e0b'],
               'نسخ': ['copy', 'نسخ', '#06b6d4'],
@@ -1186,6 +1293,16 @@ jobs:
                   S = { list: l, i: 0, res: S.i >= total ? S.res : [] };
                   save(); render();
                 }));
+                if (window.AndroidApp && window.AndroidApp.getSavedImeis) {
+                  bx.appendChild(btn('من القائمة', () => {
+                    let l = [];
+                    try { l = JSON.parse(window.AndroidApp.getSavedImeis() || '[]'); } catch (e) {}
+                    l = [...new Set(l.map(x => String(x).replace(/\D/g, '')).filter(Boolean))];
+                    if (!l.length) return alert('قائمة IMEI المحفوظة فارغة. أضف أرقامك من نتائج التحقق ← قائمة IMEI');
+                    S = { list: l, i: 0, res: S.i >= total ? S.res : [] };
+                    save(); render();
+                  }));
+                }
               } else {
                 ta.style.display = 'none';
                 st.textContent = `${S.i + 1}/${total} — ${S.list[S.i]}`;
@@ -1315,7 +1432,6 @@ jobs:
 
               private static final String PREFS = "imei_list_store";
               private static final String KEY = "list";
-              private static final String MIGRATED = "migrated";
               private static final int MAX = 20000;
 
               private ImeiStore() {
@@ -1349,13 +1465,26 @@ jobs:
                   sp.edit().putString(KEY, arr.toString()).apply();
               }
 
-              static synchronized void add(Context c, String imei) {
-                  if (imei == null || imei.isEmpty()) {
-                      return;
-                  }
+              /** يضيف أرقاماً (بدون تكرار) ويرجع عدد الأرقام الجديدة فعلاً. */
+              static synchronized int addAll(Context c, java.util.List<String> items) {
                   SharedPreferences sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
                   Set<String> set = read(sp);
-                  if (set.add(imei)) {
+                  int added = 0;
+                  for (String s : items) {
+                      if (s != null && !s.isEmpty() && set.add(s)) {
+                          added++;
+                      }
+                  }
+                  if (added > 0) {
+                      write(sp, set);
+                  }
+                  return added;
+              }
+
+              static synchronized void remove(Context c, String imei) {
+                  SharedPreferences sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                  Set<String> set = read(sp);
+                  if (set.remove(imei)) {
                       write(sp, set);
                   }
               }
@@ -1370,26 +1499,6 @@ jobs:
 
               static synchronized void clear(Context c) {
                   c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY).apply();
-              }
-
-              /** مرة واحدة: يضيف أرقام السجل القديم إلى القائمة. */
-              static synchronized void migrateOnce(Context c, JSONArray history) {
-                  SharedPreferences sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-                  if (sp.getBoolean(MIGRATED, false)) {
-                      return;
-                  }
-                  Set<String> set = read(sp);
-                  for (int i = 0; i < history.length(); i++) {
-                      org.json.JSONObject o = history.optJSONObject(i);
-                      if (o != null) {
-                          String s = o.optString("imei");
-                          if (!s.isEmpty()) {
-                              set.add(s);
-                          }
-                      }
-                  }
-                  write(sp, set);
-                  sp.edit().putBoolean(MIGRATED, true).apply();
               }
           }
           __EOF_IMEI_STORE__
