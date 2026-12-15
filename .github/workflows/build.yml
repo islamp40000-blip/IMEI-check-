@@ -477,21 +477,27 @@ jobs:
           public class ResultsActivity extends Activity {
 
               private static final String ACTIVE = "مفعل";
-              private static final int TAB_ACTIVE = 0;
-              private static final int TAB_INACTIVE = 1;
-              private static final int TAB_IMEI = 2;
+              private static final int TAB_MODELS = 0;
+              private static final int TAB_ACTIVE = 1;
+              private static final int TAB_INACTIVE = 2;
+              private static final int TAB_IMEI = 3;
+              private static final String[] MODEL_NAMES = {"C85", "C85 Pro", "15T", "C100x", "C100"};
 
               private final List<JSONObject> history = new ArrayList<>(); // الأحدث أولاً
               private final List<JSONObject> shown = new ArrayList<>();
               private final List<String> imeis = new ArrayList<>();
               private final SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd  HH:mm:ss", Locale.ENGLISH);
-              private final TextView[] tabViews = new TextView[3];
+              private final TextView[] tabViews = new TextView[4];
+              private final List<String> mNames = new ArrayList<>();
+              private final List<Integer> mCounts = new ArrayList<>();
 
               private int tab = TAB_ACTIVE;
               private BaseAdapter resultsAdapter;
               private BaseAdapter imeiAdapter;
               private ListView resultsList;
               private ListView imeiList;
+              private ListView modelsList;
+              private BaseAdapter modelsAdapter;
               private TextView summary;
               private TextView empty;
               private Button rightBtn;
@@ -546,8 +552,8 @@ jobs:
                   tabs.setOrientation(LinearLayout.HORIZONTAL);
                   tabs.setBackgroundColor(Color.WHITE);
                   tabs.setPadding(dp(6), dp(6), dp(6), dp(6));
-                  String[] names = {"المفعلة", "غير المفعلة", "قائمة IMEI"};
-                  for (int i = 0; i < 3; i++) {
+                  String[] names = {"MODÈLES", "المفعلة", "غير المفعلة", "قائمة IMEI"};
+                  for (int i = 0; i < 4; i++) {
                       final int idx = i;
                       TextView tv = new TextView(this);
                       tv.setText(names[i]);
@@ -610,6 +616,38 @@ jobs:
                   empty.setVisibility(View.GONE);
                   root.addView(empty, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  // قائمة الطرازات (التبويب الأول)
+                  modelsList = newList();
+                  modelsAdapter = new BaseAdapter() {
+                      @Override
+                      public int getCount() {
+                          return mNames.size();
+                      }
+
+                      @Override
+                      public Object getItem(int position) {
+                          return mNames.get(position);
+                      }
+
+                      @Override
+                      public long getItemId(int position) {
+                          return position;
+                      }
+
+                      @Override
+                      public View getView(int position, View convertView, ViewGroup parent) {
+                          View row = convertView != null ? convertView : buildModelRow();
+                          ModelHolder mh = (ModelHolder) row.getTag();
+                          mh.name.setText(mNames.get(position));
+                          mh.count.setText(String.valueOf(mCounts.get(position)));
+                          return row;
+                      }
+                  };
+                  modelsList.setAdapter(modelsAdapter);
+                  modelsList.setVisibility(View.GONE);
+                  root.addView(modelsList, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
                   // قائمة النتائج (للتبويبين الأولين)
                   resultsList = newList();
@@ -695,7 +733,7 @@ jobs:
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
                   setContentView(root);
-                  selectTab(TAB_ACTIVE);
+                  selectTab(TAB_MODELS);
               }
 
               @Override
@@ -748,7 +786,7 @@ jobs:
 
               private void selectTab(int t) {
                   tab = t;
-                  for (int i = 0; i < 3; i++) {
+                  for (int i = 0; i < tabViews.length; i++) {
                       styleTab(tabViews[i], i == t);
                   }
                   refresh();
@@ -774,10 +812,23 @@ jobs:
                   refresh();
               }
 
+              private static int modelIndex(String raw) {
+                  String m = raw == null ? "" : raw.toLowerCase(Locale.ENGLISH).replaceAll("[\\s\\-]", "");
+                  String[] keys = {"c85pro", "c85", "15t", "c100x", "c100"}; // الأطول أولاً
+                  int[] pos = {1, 0, 2, 3, 4};                              // فهرس كل مفتاح في MODEL_NAMES
+                  for (int k = 0; k < keys.length; k++) {
+                      if (m.contains(keys[k])) {
+                          return pos[k];
+                      }
+                  }
+                  return MODEL_NAMES.length; // أخرى
+              }
+
               private void refresh() {
                   int active = 0;
                   int inactive = 0;
                   int other = 0;
+                  int[] mc = new int[MODEL_NAMES.length + 1];
                   shown.clear();
                   for (JSONObject o : history) {
                       String s = o.optString("state");
@@ -790,23 +841,39 @@ jobs:
                       } else {
                           other++;
                       }
+                      mc[modelIndex(o.optString("model"))]++;
                       if (tab == TAB_ACTIVE && isActive) {
                           shown.add(o);
                       } else if (tab == TAB_INACTIVE && isInactive) {
                           shown.add(o);
                       }
                   }
+                  mNames.clear();
+                  mCounts.clear();
+                  for (int i = 0; i < MODEL_NAMES.length; i++) {
+                      mNames.add(MODEL_NAMES[i]);
+                      mCounts.add(mc[i]);
+                  }
+                  if (mc[MODEL_NAMES.length] > 0) {
+                      mNames.add("أخرى");
+                      mCounts.add(mc[MODEL_NAMES.length]);
+                  }
+
                   tabViews[TAB_ACTIVE].setText("المفعلة (" + active + ")");
                   tabViews[TAB_INACTIVE].setText("غير المفعلة (" + inactive + ")");
                   tabViews[TAB_IMEI].setText("قائمة IMEI (" + imeis.size() + ")");
 
+                  boolean modelsTab = tab == TAB_MODELS;
                   boolean imeiTab = tab == TAB_IMEI;
-                  resultsList.setVisibility(imeiTab ? View.GONE : View.VISIBLE);
+                  modelsList.setVisibility(modelsTab ? View.VISIBLE : View.GONE);
+                  resultsList.setVisibility(modelsTab || imeiTab ? View.GONE : View.VISIBLE);
                   imeiList.setVisibility(imeiTab ? View.VISIBLE : View.GONE);
                   addBox.setVisibility(imeiTab ? View.VISIBLE : View.GONE);
 
-                  int count = imeiTab ? imeis.size() : shown.size();
-                  if (tab == TAB_ACTIVE) {
+                  int count = modelsTab ? history.size() : imeiTab ? imeis.size() : shown.size();
+                  if (modelsTab) {
+                      empty.setText("لا توجد نتائج بعد. بعد أول تحقق تبان الطرازات هنا.");
+                  } else if (tab == TAB_ACTIVE) {
                       empty.setText("لا توجد هواتف مفعلة بعد.");
                   } else if (tab == TAB_INACTIVE) {
                       empty.setText("لا توجد هواتف غير مفعلة بعد.");
@@ -815,8 +882,15 @@ jobs:
                   }
                   empty.setVisibility(count == 0 ? View.VISIBLE : View.GONE);
 
-                  if (imeiTab) {
+                  if (modelsTab) {
+                      summary.setText("إجمالي الهواتف المفحوصة: " + history.size());
+                      rightBtn.setVisibility(View.GONE);
+                      leftBtn.setVisibility(View.VISIBLE);
+                      setAction(leftBtn, "مسح كل النتائج", R.drawable.ic_trash, 0xFFC62828, v -> confirmClearHistory());
+                  } else if (imeiTab) {
                       summary.setText("عدد الأرقام المحفوظة: " + imeis.size() + "   (اضغط مطولاً على رقم لحذفه)");
+                      rightBtn.setVisibility(View.VISIBLE);
+                      leftBtn.setVisibility(View.VISIBLE);
                       setAction(rightBtn, "نسخ الكل", R.drawable.ic_copy, 0xFF0E7490, v -> copyAll());
                       setAction(leftBtn, "مسح القائمة", R.drawable.ic_trash, 0xFFC62828, v -> confirmClearImeis());
                   } else {
@@ -825,11 +899,14 @@ jobs:
                           s += "   |   غير محددة: " + other;
                       }
                       summary.setText(s);
+                      rightBtn.setVisibility(View.VISIBLE);
+                      leftBtn.setVisibility(View.VISIBLE);
                       setAction(rightBtn, "تصدير Excel", R.drawable.ic_download, 0xFF1565C0, v -> exportXls());
                       setAction(leftBtn, "مسح السجل", R.drawable.ic_trash, 0xFFC62828, v -> confirmClearHistory());
                   }
                   resultsAdapter.notifyDataSetChanged();
                   imeiAdapter.notifyDataSetChanged();
+                  modelsAdapter.notifyDataSetChanged();
               }
 
               private TextView text(int sp, int color, boolean bold) {
@@ -867,6 +944,36 @@ jobs:
                   card.addView(h.state);
                   card.addView(h.details);
                   wrap.setTag(h);
+                  return wrap;
+              }
+
+              private static class ModelHolder {
+                  TextView name;
+                  TextView count;
+              }
+
+              private View buildModelRow() {
+                  LinearLayout wrap = new LinearLayout(this);
+                  wrap.setPadding(dp(12), dp(5), dp(12), dp(5));
+                  wrap.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+
+                  LinearLayout card = new LinearLayout(this);
+                  card.setOrientation(LinearLayout.HORIZONTAL);
+                  card.setGravity(Gravity.CENTER_VERTICAL);
+                  card.setPadding(dp(16), dp(14), dp(16), dp(14));
+                  GradientDrawable bg = roundBg(Color.WHITE, 12);
+                  bg.setStroke(dp(1), 0xFFDDE3EE);
+                  card.setBackground(bg);
+
+                  ModelHolder mh = new ModelHolder();
+                  mh.name = text(18, 0xFF0D1B33, true);
+                  mh.count = text(20, 0xFF1565C0, true);
+                  card.addView(mh.name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  card.addView(mh.count, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  wrap.addView(card, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  wrap.setTag(mh);
                   return wrap;
               }
 
