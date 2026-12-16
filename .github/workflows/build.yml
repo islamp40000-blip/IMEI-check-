@@ -174,7 +174,8 @@ jobs:
 
           public class MainActivity extends Activity {
 
-              private static final String START_URL = "https://www.realme.com/mea-ar/support/phonecheck";
+              public static final String MENA_URL = "https://www.realme.com/mea-ar/support/phonecheck";
+              public static final String GLOBAL_URL = "https://www.realme.com/global/support/phonecheck";
 
               private WebView web;
               private String helperJs = "";
@@ -245,7 +246,19 @@ jobs:
                       // نكمل بدون الالتقاط المبكر؛ التطبيق يقرأ نتيجة الصفحة من نصها
                   }
 
-                  web.loadUrl(START_URL);
+                  // كل فتح للموقع يبدأ بجلسة نظيفة، باش تبديل الموقع ما يخليش كوكيز أو كاش من الموقع الثاني
+                  try {
+                      CookieManager.getInstance().removeAllCookies(null);
+                      CookieManager.getInstance().flush();
+                  } catch (Exception ignored) {
+                  }
+                  web.clearCache(true);
+
+                  String target = getIntent().getStringExtra("url");
+                  if (target == null || target.isEmpty()) {
+                      target = MENA_URL;
+                  }
+                  web.loadUrl(target);
               }
 
               @Override
@@ -490,6 +503,8 @@ jobs:
               private final TextView[] tabViews = new TextView[4];
               private final List<String> mNames = new ArrayList<>();
               private final List<Integer> mCounts = new ArrayList<>();
+              private int mMax = 0;
+              private int mTotal = 0;
 
               private int tab = TAB_ACTIVE;
               private BaseAdapter resultsAdapter;
@@ -639,8 +654,16 @@ jobs:
                       public View getView(int position, View convertView, ViewGroup parent) {
                           View row = convertView != null ? convertView : buildModelRow();
                           ModelHolder mh = (ModelHolder) row.getTag();
+                          int c = mCounts.get(position);
                           mh.name.setText(mNames.get(position));
-                          mh.count.setText(String.valueOf(mCounts.get(position)));
+                          mh.sub.setText(mTotal > 0 ? "من الإجمالي: " + (c * 100 / mTotal) + "%" : "لا توجد نتائج بعد");
+                          mh.count.setText(String.valueOf(c));
+                          LinearLayout.LayoutParams fp = (LinearLayout.LayoutParams) mh.fill.getLayoutParams();
+                          LinearLayout.LayoutParams rp = (LinearLayout.LayoutParams) mh.rest.getLayoutParams();
+                          fp.weight = mMax > 0 ? c : 0f;
+                          rp.weight = mMax > 0 ? (mMax - c) : 1f;
+                          mh.fill.setLayoutParams(fp);
+                          mh.rest.setLayoutParams(rp);
                           return row;
                       }
                   };
@@ -858,6 +881,11 @@ jobs:
                       mNames.add("أخرى");
                       mCounts.add(mc[MODEL_NAMES.length]);
                   }
+                  mMax = 0;
+                  for (int c : mCounts) {
+                      mMax = Math.max(mMax, c);
+                  }
+                  mTotal = history.size();
 
                   tabViews[TAB_ACTIVE].setText("المفعلة (" + active + ")");
                   tabViews[TAB_INACTIVE].setText("غير المفعلة (" + inactive + ")");
@@ -949,7 +977,10 @@ jobs:
 
               private static class ModelHolder {
                   TextView name;
+                  TextView sub;
                   TextView count;
+                  View fill;
+                  View rest;
               }
 
               private View buildModelRow() {
@@ -958,19 +989,56 @@ jobs:
                   wrap.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
 
                   LinearLayout card = new LinearLayout(this);
-                  card.setOrientation(LinearLayout.HORIZONTAL);
-                  card.setGravity(Gravity.CENTER_VERTICAL);
+                  card.setOrientation(LinearLayout.VERTICAL);
                   card.setPadding(dp(16), dp(14), dp(16), dp(14));
-                  GradientDrawable bg = roundBg(Color.WHITE, 12);
+                  GradientDrawable bg = roundBg(Color.WHITE, 16);
                   bg.setStroke(dp(1), 0xFFDDE3EE);
                   card.setBackground(bg);
 
                   ModelHolder mh = new ModelHolder();
-                  mh.name = text(18, 0xFF0D1B33, true);
-                  mh.count = text(20, 0xFF1565C0, true);
-                  card.addView(mh.name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                  card.addView(mh.count, new LinearLayout.LayoutParams(
+                  LinearLayout top = new LinearLayout(this);
+                  top.setOrientation(LinearLayout.HORIZONTAL);
+                  top.setGravity(Gravity.CENTER_VERTICAL);
+                  top.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+
+                  LinearLayout names = new LinearLayout(this);
+                  names.setOrientation(LinearLayout.VERTICAL);
+                  mh.name = text(19, 0xFF0D1B33, true);
+                  mh.sub = text(12, 0xFF6B7A90, false);
+                  names.addView(mh.name);
+                  names.addView(mh.sub);
+                  top.addView(names, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  mh.count = text(18, Color.WHITE, true);
+                  mh.count.setGravity(Gravity.CENTER);
+                  mh.count.setMinWidth(dp(52));
+                  mh.count.setPadding(dp(12), dp(6), dp(12), dp(6));
+                  GradientDrawable pill = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                          new int[]{0xFF1565C0, 0xFF26A69A});
+                  pill.setCornerRadius(dp(20));
+                  mh.count.setBackground(pill);
+                  top.addView(mh.count, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  card.addView(top, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  // شريط نسبة الطراز من أكثر طراز
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setOrientation(LinearLayout.HORIZONTAL);
+                  bar.setBackground(roundBg(0xFFE8EDF5, 4));
+                  mh.fill = new View(this);
+                  GradientDrawable fg = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                          new int[]{0xFF1565C0, 0xFF26A69A});
+                  fg.setCornerRadius(dp(4));
+                  mh.fill.setBackground(fg);
+                  mh.rest = new View(this);
+                  bar.addView(mh.fill, new LinearLayout.LayoutParams(0, dp(8), 0f));
+                  bar.addView(mh.rest, new LinearLayout.LayoutParams(0, dp(8), 1f));
+                  LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
+                  barLp.setMargins(0, dp(12), 0, 0);
+                  card.addView(bar, barLp);
+
                   wrap.addView(card, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                   wrap.setTag(mh);
@@ -1698,7 +1766,7 @@ jobs:
           import android.widget.LinearLayout;
           import android.widget.TextView;
 
-          /** الصفحة الرئيسية: ترحيب + زرّان (تحقق من IMEI / نتائج التحقق). */
+          /** الصفحة الرئيسية: ترحيب + تحقق من موقع MENA / GLOBAL + نتائج التحقق. */
           public class HomeActivity extends Activity {
 
               private int dp(int v) {
@@ -1734,12 +1802,18 @@ jobs:
                   LinearLayout tiles = new LinearLayout(this);
                   tiles.setOrientation(LinearLayout.HORIZONTAL);
                   tiles.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-                  tiles.addView(tile(R.drawable.ic_verify, "تحقق من IMEI",
-                          v -> startActivity(new Intent(this, MainActivity.class))), tileParams());
-                  tiles.addView(tile(R.drawable.ic_results, "نتائج التحقق",
-                          v -> startActivity(new Intent(this, ResultsActivity.class))), tileParams());
+                  tiles.addView(tile(R.drawable.ic_verify, "التحقق من موقع MENA",
+                          v -> openSite(MainActivity.MENA_URL)), tileParams());
+                  tiles.addView(tile(R.drawable.ic_verify, "التحقق من موقع GLOBAL",
+                          v -> openSite(MainActivity.GLOBAL_URL)), tileParams());
                   col.addView(tiles, new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  LinearLayout.LayoutParams fullLp = new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                  fullLp.setMargins(dp(8), dp(12), dp(8), 0);
+                  col.addView(tile(R.drawable.ic_results, "نتائج التحقق",
+                          v -> startActivity(new Intent(this, ResultsActivity.class))), fullLp);
 
                   col.addView(new View(this), new LinearLayout.LayoutParams(
                           ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -1753,8 +1827,15 @@ jobs:
                   setContentView(root);
               }
 
+              private void openSite(String url) {
+                  Intent i = new Intent(this, MainActivity.class);
+                  i.putExtra("url", url);
+                  startActivity(i);
+              }
+
               private LinearLayout.LayoutParams tileParams() {
-                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(150), 1f);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                          0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
                   lp.setMargins(dp(8), 0, dp(8), 0);
                   return lp;
               }
